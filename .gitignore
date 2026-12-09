@@ -1,0 +1,8 @@
+*.feather
+*.pt
+*.pkl
+models/
+wandb/
+.venv/
+.ipynb_checkpoints/
+.DS_Store

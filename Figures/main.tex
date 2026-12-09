@@ -1,0 +1,496 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=0.78in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{graphicx}
+\usepackage{booktabs,longtable,array,tabularx}
+\usepackage{amsmath,amssymb}
+\usepackage{hyperref}
+\usepackage{float}
+\usepackage{makecell}
+\usepackage{ragged2e}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{pdflscape}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit}
+\usepackage{xcolor}
+\usepackage{ragged2e}
+\setlength{\emergencystretch}{2em}
+\hypersetup{colorlinks=true,linkcolor=blue,citecolor=blue,urlcolor=blue}
+\graphicspath{{figures/}}
+\setlength{\parskip}{4pt}
+\setlength{\parindent}{0pt}
+\title{\textbf{Is Extreme-Event Underprediction in dB/dt Forecasts}\\
+ a Tail Problem or a Global Attenuation?}
+\author{Your Name\\Client / Lab Name}
+\date{Updated: 16 November 2026}
+
+\begin{document}
+\maketitle
+
+\section*{Summary}
+For 22 years without storms (1995-2017, except 2002 when the notebook was not available), 34 forecasting models recover only a portion of the observed peak in ground level $dB/dt$. The median recovering fraction over the base models is ~0.38 during minor and moderate storms and ~0.16 during severe storms. The highest forecasts are around 12–91 nT/min and annual storm peaks are observed to be in the range of 28–761 nT/min. The results indicate that this under prediction is not limited to the rare extreme cases, but also exists in lesser storms and is reinforced by an additional forecast ceiling in severe storms. Comparisons are made between persistence, linear, tree-based, recurrent, convolutional, attention, self-supervised, probabilistic and physics-informed models. The models are trained based on the year-specific designs in the notebooks, and tested at 5, 15, 30 and 60 minute lead times. The best model in each year shows a 19--43\% (mean skill 0.26) improvement over persistence, and Ridge regression is within 1.3--6.5 skill points of the best model. The extreme-aware weightings and oversampling do not achieve the recovery of maximum amplitude without significant increases in RMSE and false alarms. The mean skill of the PINN-TCNv2 is 0.11 and at least one alternative has a higher mean skill in 21 out of 22 years. Point regressors do not provide as useful a detection of $90$ nT/min crossings as do dedicated threshold classifiers. The evidence confirms a mixed interpretation: global attenuation at low-to-moderate activity and higher saturation at severe activity; the separation of validities in the model and uncertainties of the driver still needs to be done.
+
+\textbf{Keywords:} ground magnetic field, $dB/dt$, geomagnetic storms, forecasting, extreme events, peak recovery, PINN, threshold detection
+
+\section{Introduction}
+
+$dBHt$ is the time derivative of the horizontal ground magnetic field, measured in nT per minute, and is related to the assessment of the geomagnetically induced current (GIC) risk. Properly biased forecasts of high rates of magnetic-field change may not reflect the strength of possible magnetic-field disturbances. Underprediction has been reported for both physics-based and empirical forecasting approach
+
+\subsection{Research question/Candidate explanations}
+This report investigates whether the underprediction of large $dB/dt$ perturbations is primarily a \emph{tail problem}, caused by the rarity of large target values, or a broader attenuation of forecasts across the distribution.
+
+Three candidate mechanisms motivate the experiments:
+\begin{enumerate}
+    \item \textbf{Tail rarity / imbalance:} extreme samples contribute little to an ordinary loss, encouraging predictions toward the conditional mean.
+    \item \textbf{Loss of validity at high activity:} a learned or physical input-output mapping may become less reliable during highly disturbed conditions.
+    \item \textbf{Driver uncertainty:} measurement gaps, interpolation and uncertainty in upstream solar-wind inputs may encourage regression toward typical values.
+\end{enumerate}
+The mechanisms are not exclusive to each other. Year-wise evidence is used for the determination of the presence or absence of attenuation below the extreme threshold as well as the increase in the severity of the attenuation as the magnitude of the storms increases.
+
+\section{Dataset and Feature Engineering}
+\subsection{Data and target}
+This study is based on an annual table (1995-2017) at a 1 minute cadence. The goal is $dBHt$ the rate of change in the horizontal ground magnetic field (in nT/min). The provided notebooks don't specify the name of the magnetometer station, nor the name of the upstream source of the solar-wind data, the details of which should be filled in by the authors prior to external submission.
+
+Storm and extreme-event definitions are based on absolute target magnitude:
+\[
+\text{extreme minute} \iff |dBHt| \geq 90\ \mathrm{nT/min}.
+\]
+Annual storm classes are assigned using the maximum observed $|dBHt|$:
+\begin{itemize}
+    \item Minor: peak below 100 nT/min.
+    \item Moderate: peak from 100 to 250 nT/min.
+    \item Severe: peak at or above 250 nT/min.
+\end{itemize}
+
+\subsection{Input features}
+The notebooks use 24 engineered input features:
+
+\begin{table}[H]
+\centering
+\caption{Input feature groups.}
+\small
+\setlength{\tabcolsep}{5pt}
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\textwidth}{
+    >{\RaggedRight\arraybackslash}p{0.25\textwidth}
+    >{\RaggedRight\arraybackslash}X
+    >{\centering\arraybackslash}p{0.08\textwidth}
+}
+\toprule
+\textbf{Feature group} & \textbf{Variables} & \textbf{Count} \\
+\midrule
+Solar wind and IMF &
+BX\_GSE, BY\_GSM, BZ\_GSM, flow\_speed,
+proton\_density, Pressure & 6 \\
+
+Geomagnetic indices &
+SYM\_H, AE\_INDEX & 2 \\
+
+Magnetic local time &
+sinMLT, cosMLT & 2 \\
+
+Autoregressive lags &
+$dBHt(t-1)$, $dBHt(t-2)$ & 2 \\
+
+Rolling statistics (30 min) &
+Mean and standard deviation of $dBHt$,
+BZ\_GSM, SYM\_H and AE\_INDEX & 8 \\
+
+One-minute gradients &
+Changes in BZ\_GSM, SYM\_H,
+flow\_speed and Pressure & 4 \\
+
+\midrule
+\textbf{Total} & & \textbf{24} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Lags, rolling windows and gradients are calculated based on the timestamp and not on the position of the row. This will prevent any data gap from extending the look-back interval without being noticed. Only information at the time of issuance, $t$. This input window is 180 minutes in the case of deep sequence models.
+
+\subsection{Forecast targets and classification labels}
+A multi-output regression model predicts $dBHt$ at $t+5$, $t+15$, $t+30$ and $t+60$ minutes. The classification label \texttt{90\_cross} is used to determine whether or not |dBHt| exceeds 90 nT/min over the look-ahead time covered by the record (30 minutes).
+
+\subsection{Training and test-year design}
+Not all year notebooks are split the same way. The following designs have been documented:
+\begin{itemize}
+    \item 2004--2017: train on 1995--2003 and test on the future year.
+    \item 1996--2001: leave the test year out of 1995--2003, with a purge zone around it.
+    \item 2003: train on 1995--2002.
+    \item 1995: train on 1996--2003.
+\end{itemize}
+Training design 1995-2003 has 4,720,643 rows with 1 minute each, and some 965 extreme minutes. The scaler is only fitted to the training rows. The 2002 notebook was not provided in the archive file, so there are only 22 years of test results reported here and no 2002 result.
+
+\subsection{Storm-window selection and data quality}
+The notebook detector detects peak, storm onset (end of the previous sustained quiet period) and storm end for each test year. The storm is broken down into quiet, pre-storm, storm and recovery phases. Track A: Storm and recovery rows scored separately; Track B: Quiet months scored for false alarms and drift separately.
+
+Interpolated solar-wind inputs are included in between 0\% and 22.8\% of storm and recovery rows. Examples include 17.2\% in 1995, 19.8\% in 2015, 22.8\% in 2013 and 22.3\% in 2014. The number of features that exceed five training standard deviations during the storm is 20 (out of 24) in 2015, and $dBHt$ lags reach 98 number of standard deviations. Another change in background after 2012 is noted: decrease in median $dBHt$ from around 0.9 nT/min prior to 2012 to 0.6 nT/min thereafter.
+\section{Material and Methods}
+\subsection{End-to-end experimental workflow}
+The notebooks follow a step-by-step process from data at a given time to an evaluation for each year. The flow of the diagram and the main branches of the model are summarized below.
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{Forecasting Pipeline Flowchart.png}
+    \caption{Summary of the year-parameterised forecasting and evaluation pipeline.}
+    \label{fig:pipeline}
+\end{figure}
+\subsection{Model families}
+The 34 forecasting models span:
+\begin{itemize}
+    \item \textbf{Baselines:} persistence, LinearRegression, Ridge and ElasticNet.
+    \item \textbf{Tree models:} Random Forest, XGBoost, LightGBM and CatBoost variants.
+    \item \textbf{Recurrent models:} SimpleLSTM, StackedLSTM, BiLSTM, GRU, AttentionLSTM and CNNLSTM.
+    \item \textbf{Convolutional models:} temporal convolutional networks (TCN) and deeper TCNv2 variants.
+    \item \textbf{Attention models:} Transformer\allowbreak Encoder, Temporal\allowbreak Attention\allowbreak Net, PatchTST and InformerLite.
+    \item \textbf{Self-supervised models:} JEPA-TCN and JEPA-TCN-probe.
+    \item \textbf{Probabilistic and physics-informed models:} ProbTCN, TCNv2-SymH, PINN-TCNv2 and PINN-\allowbreak TCNv2-\allowbreak strong.
+    \item \textbf{Extreme-aware ablations:} weighted linear models and oversampled -XS / -XS-S variants.
+\end{itemize}
+
+\subsection{Loss functions and extreme-aware training}
+The common deep-learning objective is an extreme-weighted Huber loss. For error $e=p-y$:
+\[
+\ell_\beta(e)=
+\begin{cases}
+\dfrac{e^2}{2\beta}, & |e|<\beta,\\[3pt]
+|e|-\dfrac{\beta}{2}, & |e|\geq\beta,
+\end{cases}
+\qquad
+\mathcal{L}_{\mathrm{main}}=
+\frac{\sum_{i,h} w(y_{i,h})\ell_\beta(p_{i,h}-y_{i,h})}
+{\sum_{i,h}w(y_{i,h})}.
+\]
+The weight function is
+\[
+w(y)=
+\begin{cases}
+12, & |y|\geq90\ \mathrm{nT/min},\\
+3, & 30\leq|y|<90\ \mathrm{nT/min},\\
+1, & \text{otherwise},
+\end{cases}
+\qquad \beta=10.
+\]
+The Huber penalty has the effect of penalizing very large residuals, while maintaining a linear penalty for large errors. With extreme weighting larger weights are given to rare, high-magnitude samples. Losses are shared across the four horizons to enable the network to learn a common representation for the losses in all lead times.
+
+The documented training settings include AdamW (learning rate $7\times10^{-4}$, weight decay $10^{-4}$), up to 18 epochs, early stopping with patience 5, chronological validation, gradient clipping at 1.0 and 180-minute input windows.
+
+\section{Results}
+
+The best model of each year has an average skill of around 0.26 (range: 0.19–0.43) over the 22 years. Ridge regression is always a top performer, and never more than 1.3–6.5 skill points away from the top model each year. Table~\ref{tab:modelskill} presents the skill means of the selected models.
+
+\begin{table}[H]
+\centering
+\caption{Mean RMSE skill versus persistence across the 22 test years.}
+\label{tab:modelskill}
+\begin{tabular}{lcc}
+\toprule
+Model & Mean skill & Share of years beating PINN-TCNv2\\
+\midrule
+ProbTCN & 0.241 & 86\%\\
+TCN & 0.230 & 82\%\\
+Ridge & 0.228 & 82\%\\
+Temporal\allowbreak Attention\allowbreak Net & 0.228 & 91\%\\
+CNNLSTM & 0.227 & 82\%\\
+BiLSTM & 0.225 & 86\%\\
+Transformer\allowbreak Encoder & 0.225 & 77\%\\
+GRU & 0.216 & 86\%\\
+JEPA-TCN (fine-tuned) & 0.178 & 64\%\\
+TCNv2 & 0.117 & 55\%\\
+PINN-TCNv2 & 0.111 & --\\
+PINN-\allowbreak TCNv2-\allowbreak strong & 0.059 & 32\%\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+ProbTCN has the highest mean skill among the listed models. TCN and Ridge are close behind. The physics-informed TCNv2 variants do not improve average skill; PINN-TCNv2 is outperformed by at least one alternative in 21 of 22 years. The results do not imply that one architecture wins in every year: eleven different models hold the best mean rank across the 22 years.
+
+\subsection{Comparison across all available years}
+Table~\ref{tab:allyears} presents the complete year-wise comparison available from the consolidated report. Years are sorted by observed peak magnitude. ``Models beating PINN'' counts the number of evaluated models that outperform PINN-TCNv2 in that year. The recovered fraction is the median across the 20 base models, averaged over the four forecast horizons.
+
+
+\begin{table}[htbp]
+\centering
+\scriptsize
+\caption{All 22 test years: storm magnitude, best model, skill and peak recovery.}
+\label{tab:allyears}
+
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{|c|l|c|c|l|c|c|c|c|c|}
+\hline
+Year & Class & Peak & Extreme min. & Best model &
+Best skill & Ridge skill & PINN skill &
+PINN-beating models & Recovery fraction \\
+\hline
+1998 & Severe & 620 & 135 & Temporal Attention Net & 0.26 & 0.22 & 0.21 & 17 & 0.12 \\
+\hline
+2005 & Severe & 414 & 92 & Transformer Encoder & 0.23 & 0.20 & 0.08 & 26 & 0.17 \\
+\hline
+1999 & Moderate & 244 & 74 & Transformer Encoder & 0.25 & 0.20 & 0.07 & 24 & 0.29 \\
+\hline
+1995 & Minor & 99 & 2 & Temporal Attention Net & 0.24 & 0.21 & 0.19 & 16 & 0.26 \\
+\hline
+2011 & Minor & 80 & 0 & Temporal Attention Net & 0.26 & 0.21 & -0.24 & 21 & 0.35 \\
+\hline
+2014 & Minor & 76 & 0 & Transformer Encoder & 0.36 & 0.34 & 0.32 & 8 & 0.68 \\
+\hline
+2010 & Minor & 63 & 0 & Transformer Encoder & 0.23 & 0.18 & 0.07 & 20 & 0.36 \\
+\hline
+\end{tabular}%
+}
+\end{table}
+
+
+\footnotesize{Note: 2002 is omitted because the corresponding notebook was not included in the supplied archive. Skill is averaged over 5, 15, 30 and 60 minute horizons. The extreme-minute count is for the full test year.}
+\normalsize
+
+\subsection{Storm-class comparison}
+There are 9 minor, 6 moderate and 7 severe storms in total during the 22 years. The best-model mean skill is approximately 0.29, 0.24 and 0.23 for the minor, moderate and severe classes, respectively. Therefore, the persistence-relative skill changes are relatively small with increasing storm amplitude. However, the recovery rate is significantly different for minor storms (0.38), moderate storms (0.38) and severe storms (0.16).
+
+\begin{table}[H]
+\centering
+\small
+\caption{Summary by storm class.}
+\begin{tabularx}{\linewidth}{l *{4}{>{\centering\arraybackslash}X}}
+\toprule
+Class & Number of years & Observed peak range & Mean best-model skill & Typical recovered fraction\\
+\midrule
+Minor & 9 & 28--99 & 0.29 & 0.38\\
+Moderate & 6 & 103--244 & 0.24 & 0.38\\
+Severe & 7 & 324--761 & 0.23 & 0.16\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Consolidated result figures}
+The original report document also contained three consolidated figures. These are retained here because they directly summarise the comparison across storm classes and years.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{report_embedded_figure1.png}
+\caption{Thirty-minute forecasts around representative minor, moderate and severe storm peaks.}
+\label{fig:representativeforecast}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.90\textwidth]{report_embedded_figure2.png}
+\caption{Mean RMSE skill versus persistence by storm class.}
+\label{fig:classskill}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.90\textwidth]{report_embedded_figure3.png}
+\caption{Predicted maximum and recovered fraction against observed storm peak for the 22 available years.}
+\label{fig:peakrecovery}
+\end{figure}
+
+\subsection{Interpretation of peak recovery}
+The recovered fraction is not the same over the entire magnitude range. It is similar on minor and moderate events, and drops to severe events. The correlation between the observed peak magnitude and the recovered fraction is $-0.71$ ($p<0.001$), across all years. Meanwhile, observed peaks range from 28--761 nT/min, approximately a 27-fold range, while the largest peaks predicted are approximately 12--91 nT/min, approximately a 7-fold range. Such a pattern is observed and is most evident in severe storms, and is consistent with a pattern of a forecast amplitude ceiling.
+
+The results thus validate the initial hypothesis, that the problem is not solely a tail problem, as underprediction is seen below the severe-event range, but it also shows that there is an additional loss of peak recovery due to the magnitude of the problem for the severe class. It would be more appropriate to say that it is a broad attenuation, with higher saturation at high activity than at low.
+
+\subsection{Extreme-aware training and physics guidance}
+Tail reweighting pushes some forecasts towards the extreme targets and oversampling and output scaling bring forecasts back to the observed peak, but not consistently. Mean skills for TCN-XS, SimpleLSTM-XS-S, and weighted linear variants are about $-0.37, -0.22$ and even less than $-2.3$ in the reported comparisons. The extreme bias is approximately 20--60 nT/min higher in some variants in 2015, while the false alarm and RMSE grows significantly. The weighted linear models predict 6--21 times more extremes than actually happened during that test year.
+
+The mean skill of the PINN-TCNv2 is 0.11, while the best non-PINN approaches are around 0.23-0.24. This is not a direct constraint on $dBHt$ but on the SYM-H constraint. Further, the learned physical parameters frequently become close to their bounds, and not allowing the issue-time driver to vary along the forecast path further restricts the extent to which the physical residual can represent changing drivers. The higher penalty under the peak causes greater amplitudes in the forecasts, but may generate numerous false alarms.
+
+\subsection{Threshold-crossing detection}
+Point regressors are not strong at detecting 90 nT/min threshold. The supplied report records a TCN hinge classifier HSS of 0.517 in 2015 (POD 0.90, FAR 0.63), 0.557 in 2017 and 0.651 in 2005. In comparison, the best mean regressor HSS is at most 0.10 in the cited 2015 and 2017 comparisons. Therefore, thresholds should be considered as a separate classification problem and not assumed based on peak amplitude at a point.
+
+\subsection{Representative storm visualisations}
+The archive of uploaded graphs includes year-level EDA plots and storm-centred plots for 2015, 2016 and 2017. The figures are subject to the limitations described in the following: They are provided as supplied and not redrawn or modified.
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.94\textwidth]{media_images_figures_eda_storm_zoom_2015_1_d0f0c2ea239e681f5160.png}
+\caption{Storm-centred diagnostic plot for 2015 from the supplied results archive.}
+\label{fig:storm2015}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.94\textwidth]{media_images_figures_eda_storm_zoom_2016_1_e24bb7fca36b4bd25b33.png}
+\caption{Storm-centred diagnostic plot for 2016 from the supplied results archive.}
+\label{fig:storm2016}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.94\textwidth]{media_images_figures_eda_storm_zoom_2017_1_1326cf227d833aa819fc.png}
+\caption{Storm-centred diagnostic plot for 2017 from the supplied results archive.}
+\label{fig:storm2017}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.94\textwidth]{media_images_figures_eda_year_2015_0_6b59a1467f4bbee40ca3.png}
+\caption{Full-year diagnostic overview for 2015.}
+\label{fig:year2015}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.94\textwidth]{media_images_figures_eda_year_2016_0_b7eb56ae0cce75c22691.png}
+\caption{Full-year diagnostic overview for 2016.}
+\label{fig:year2016}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.94\textwidth]{media_images_figures_eda_year_2017_0_e54259a523ecf6669b31.png}
+\caption{Full-year diagnostic overview for 2017.}
+\label{fig:year2017}
+\end{figure}
+\section{Discussion}
+\subsection{What the evidence says about the candidate mechanisms}
+In this section, the evidence in favor of the candidate mechanisms is summarized.
+It does not provide a pure tail rarity explanation. Extreme-aware weighting and oversampling is not able to recover peak amplitude in a consistent manner and underprediction also exists in minor and moderate storms. For severe storms, however, the recovery time drops further indicating a further saturation effect.
+
+The current results do not clearly distinguish loss of model validity at high activity from regression to the mean due to uncertain drivers. The percentage of interpolated inputs is different from year to year and there may be differences in model results between the measured rows and the interpolated rows. The remaining attenuation should be attributed to one of the two mechanisms after more direct driver-calibration experiments and controlled data-quality tests.
+
+\subsubsection{Conclusion and Current Activities}
+The consolidated results reveal that underprediction of $dB/dt$ is not limited to the tail sample. Usual forecasts are weakened in minor storms and further weakened in moderate storms, and reduced even more in severe storms. The best model reduces RMSE by 19-43\% (average skill is 0.26) over the 34 forecasting models evaluated over 22 years; however, the median peak recovery is 0.38 for minor/moderate events and 0.16 for severe events.
+
+The following is the main conclusions:
+\begin{enumerate}
+    \item Best-model skill remains in a relatively narrow range across storm classes, while absolute RMSE and observed peak magnitude vary substantially.
+    \item Ridge regression is consistently competitive with more complex architectures.
+    \item Weighting and oversampling do not recover peak amplitude reliably and can increase false alarms and RMSE.
+    \item PINN-TCNv2 does not outperform simpler alternatives overall; its physics constraint is indirect because it regularises SYM-H rather than $dBHt$.
+    \item Dedicated classifiers provide better 90 nT/min crossing detection than point regressors in the reported test years.rs.
+\end{enumerate}
+
+Future work includes controlled driver calibration, assessment of quantile or mixture-based distributional forecasts, forecast-horizon sweep, training the model multiple times with different random seeds, and expanding the stations to be evaluated when the data source and station metadata are provided.
+
+\appendix
+\section{W\&B Training Diagnostics}
+The figures below are taken from the Weights \& Biases chart export, which you can upload. They are held as training diagnostics and should not be used as extra independent evaluations for the test year they are from.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{WandB_Chart_11_16_2026_6_09_47_AM.png}
+\caption{W\&B physics-loss diagnostic.}
+\end{figure}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{WandB_Chart_11_16_2026_6_09_55_AM.png}
+\caption{W\&B loss diagnostic.}
+\end{figure}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{WandB_Chart_11_16_2026_6_10_02_AM.png}
+\caption{W\&B $dBHt$ training diagnostic.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{WandB_Chart_11_16_2026_6_13_57_AM.png}
+\caption{W\&B scaler feature diagnostic.}
+\end{figure}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{WandB_Chart_11_16_2026_6_16_12_AM.png}
+\caption{W\&B GPU memory diagnostic.}
+\end{figure}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{W&B Chart 11_16_2026, 6_16_33 AM.png}
+\caption{W\&B GPU memory diagnostic (second export).}
+\end{figure}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{W&B Chart 11_16_2026, 6_16_51 AM.png}
+\caption{W\&B GPU clock-speed diagnostic.}
+\end{figure}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{W&B Chart 11_16_2026, 6_17_02 AM.png}
+\caption{W\&B GPU power-usage diagnostic.}
+\end{figure}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{W&B Chart 11_16_2026, 6_20_08 AM.png}
+\caption{W\&B JEPA loss diagnostic.}
+\end{figure}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{W&B Chart 11_16_2026, 6_20_20 AM.png}
+\caption{W\&B epoch diagnostic.}
+\end{figure}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{W&B Chart 11_16_2026, 6_20_31 AM.png}
+\caption{W\&B early-stopping loss diagnostic.}
+\end{figure}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{W&B Chart 11_16_2026, 6_20_38 AM.png}
+\caption{W\&B learned Burton parameter $a$.}
+\end{figure}
+
+\section{Reproducibility and supplied materials}
+To ensure reproducibility, the following materials have been supplied:
+The archive provided includes 22 year notebooks (from 1995 to 2001, and 2003 to 2017) as well as a best-per-horizon CSV and an all-horizons leaderboard CSV (with 280 rows). The year wise comparison is extracted from consolidated report and provided leader board archive and transcribed in the report. The notebook from 2002 is not in the source archive. To ensure reproducibility, keep the original notebook configuration, year-specific split, seed, feature construction, scaler fit and output files per run.
+
+\section{Items to complete before submission}
+\begin{itemize}
+    \item Insert the exact magnetometer station name and the upstream solar-wind data source.
+    \item Replace the author and client/laboratory placeholders.
+    \item Add the study's verified references for $dB/dt$ forecasting, geomagnetically induced currents, threshold metrics, TCN/PINN and probabilistic forecasting.
+    \item Confirm whether the 2002 results can be recovered; if not, retain the explicit 22-year coverage statement.
+\end{itemize}
+
+\begin{thebibliography}{99}
+
+\bibitem{keebler2024}
+Keebler, T. (2024).
+\textit{Space Environment Modeling from Extreme Events at Earth to the Outer Heliosphere}.
+Doctoral dissertation.
+
+\bibitem{matsubara2012}
+Matsubara, Y., Sakurai, Y., Prakash, B. A., Li, L., and Faloutsos, C. (2012, August).
+Rise and fall patterns of information diffusion: Model and implications.
+In \textit{Proceedings of the 18th ACM SIGKDD International Conference on Knowledge Discovery and Data Mining} (pp. 6--14).
+
+\bibitem{eastwood2017}
+Eastwood, J. P., Nakamura, R., Turc, L., Mejnertsen, L., and Hesse, M. (2017).
+The scientific foundations of forecasting magnetospheric space weather.
+\textit{Space Science Reviews}, \textit{212}(3), 1221--1252.
+
+\bibitem{bailey2022}
+Bailey, R. L., Leonhardt, R., Moestl, C., Beggan, C., Reiss, M. A., Bhaskar, A., and Weiss, A. J. (2022).
+Forecasting GICs and geoelectric fields from solar wind data using LSTMs: Application in Austria.
+\textit{Space Weather}, \textit{20}(3), e2021SW002907.
+
+\bibitem{ngwira2018}
+Ngwira, C. M., and Pulkkinen, A. A. (2018).
+An overview of science challenges pertaining to our understanding of extreme geomagnetically induced currents.
+In \textit{Extreme Events in Geospace}, pp. 187--208.
+
+\bibitem{keebler2025}
+Keebler, T. B., Tóth, G., Chen, Y., and Wang, X. (2025).
+Simulating extreme space weather with kinetic magnetotail reconnection.
+\textit{Space Weather}, \textit{23}(3), e2024SW004057.
+
+\bibitem{kerner2023}
+Kerner, H. R., Rebbapragada, U., Wagstaff, K. L., Lu, S., and Dubayah, B. (2023).
+Huff, E., Lee, J., Raman, V., and Kulshrestha, S. (2022).
+Domain-Agnostic Outlier Ranking Algorithms---A Configurable Pipeline for Facilitating Outlier Detection in Scientific Datasets.
+In \textit{Applications of Statistical Methods and Machine Learning in the Space Sciences}, p. 867947112.
+
+\bibitem{welling2019}
+Welling, D. (2019).
+Magnetohydrodynamic models of B and their use in GIC estimates.
+In \textit{Geomagnetically Induced Currents from the Sun to the Power Grid}, pp. 43--65.
+
+\bibitem{pinto2022}
+Pinto, V. A., Keesee, A. M., Coughlan, M., Mukundan, R., Johnson, J. W., Ngwira, C. M., and Connor, H. K. (2022).
+Revisiting the ground magnetic field perturbations challenge: A machine learning perspective.
+\textit{Frontiers in Astronomy and Space Sciences}, \textit{9}, 869740.
+
+\end{thebibliography}
+
+
+\end{document}
